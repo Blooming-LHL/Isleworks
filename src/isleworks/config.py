@@ -106,6 +106,33 @@ class ReviewConfigurationError(ValueError):
         self.code, self.message = code, message
 
 
+def configured_decision_gateway(*, max_calls: int = 180):
+    """Build a resident-decision gateway after an explicit, paid action.
+
+    Settings are deliberately loaded inside this factory: constructing the
+    observer or reading a run must never inspect credentials.  The browser
+    supplies no endpoint, model, or key; those remain local configuration.
+    """
+    from isleworks.llm import ModelGateway
+
+    if type(max_calls) is not int or not 1 <= max_calls <= 1800:
+        raise ReviewConfigurationError("invalid_call_limit", "模型调用上限必须是 1 到 1800 之间的整数。")
+    try:
+        settings = deepseek_settings()
+        key = settings["DEEPSEEK_API_KEY"]
+        if not key:
+            raise ReviewConfigurationError("missing_api_key", "未配置模型凭据，无法启动模型居民。")
+        endpoint = resolve_chat_endpoint(settings["DEEPSEEK_BASE_URL"])
+        return ModelGateway(endpoint, settings["DEEPSEEK_MODEL"], key,
+                            max_calls=max_calls, thinking=False,
+                            decision_mode="tool_strict")
+    except ReviewConfigurationError:
+        raise
+    except (ValueError, OSError, KeyError):
+        # Never let endpoint/key details escape through a browser response.
+        raise ReviewConfigurationError("invalid_configuration", "模型配置无效，无法启动模型居民。") from None
+
+
 def configured_review_gateway(*, endpoint: str | None = None, model: str | None = None):
     """Runtime-only credential loading; review has its own two-attempt budget."""
     from isleworks.llm import ModelGateway

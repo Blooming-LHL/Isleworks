@@ -27,13 +27,13 @@ def build_metrics(config, initial_state, final_state, events):
         if kind == "trade":
             totals["trades"] += 1
             totals["trade_value"] += data["quantity"] * data["price"]
-        if kind == "craft":
+        if kind in ("craft", "net_completed"):
             totals["nets_made"] += 1
         if kind == "net_broken":
             totals["nets_broken"] += 1
         if kind == "exit":
             exits.setdefault(e["actor"], e["day"])
-        if kind in ("fish", "gather", "craft", "rest"):
+        if kind in ("fish", "gather", "craft", "craft_block", "rest"):
             blocks = data.get("blocks", 1)
             totals["labor_blocks"] += blocks if kind != "rest" else 0
             totals["rest_blocks"] += blocks if kind == "rest" else 0
@@ -59,7 +59,7 @@ def build_metrics(config, initial_state, final_state, events):
                 row["shortage"] += data["shortage"]
             if kind == "trade":
                 row["trades"] += 1
-            if kind == "craft":
+            if kind in ("craft", "net_completed"):
                 row["nets_made"] += 1
             if kind == "exit":
                 alive -= 1
@@ -79,15 +79,111 @@ def build_metrics(config, initial_state, final_state, events):
         metrics.setdefault(key, 0)
     # Bounded evidence covers the whole run as well as rare, decision-relevant events.
     sample = []
-    important = [e for e in evs if e["kind"] in ("exit", "craft", "net_broken", "invalid_action")]
+    important = [e for e in evs if e["kind"] in ("exit", "craft", "net_completed", "net_broken", "invalid_action")]
     sample.extend(important[:8] + important[-8:])
     if evs:
         sample.extend(evs[min(len(evs)-1, round(i*(len(evs)-1)/11))] for i in range(12))
+    credit_evidence = [e for e in evs if e["kind"] in ("loan_request", "loan_funding", "loan_repayment", "loan_accept_failed")]
+    sample.extend(credit_evidence[:8] + credit_evidence[-8:])
     evidence = {e["id"]: e for e in sample}
-    return {"metric_version": "1", "metrics": metrics, "daily": daily, "evidence": evidence,
+    # Financial claims are separate from real resource stocks. Only committed
+    # events through the selected day contribute to the following metrics.
+    if config_data.get("rules_version") in ("0.2.0", "0.3.0"):
+        def kind_is(event, *names):
+            return event.get("kind") in names
+
+        def amount(data, *names):
+            for name in names:
+                value = data.get(name)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    return value
+            return 0
+
+        applications = [e for e in evs if kind_is(e, "loan_request")]
+        fundings = [e for e in evs if kind_is(e, "loan_funding")]
+        maturities = [e for e in evs if kind_is(e, "loan_repayment")]
+
+        def weighted_rate(items):
+            pairs = []
+            for event in items:
+                data = event.get("data", {})
+                principal = amount(data, "principal", "amount")
+                rate = amount(data, "rate_bps", "rate")
+                if principal > 0 and rate >= 0:
+                    pairs.append((principal, rate))
+            return (sum(p * r for p, r in pairs) // sum(p for p, _ in pairs)) if pairs else None
+
+        # A consume event is authoritative for shortage; a day is shortage
+        # free only when all recorded consumption events for that day are 0.
+        consume_days = defaultdict(int)
+        for event in evs:
+            if event.get("kind") == "consume":
+                consume_days[event.get("day", 0)] += amount(event.get("data", {}), "shortage")
+        resident_days = max(0, days) * count
+        weak_days = 0
+        for event in evs:
+            data = event.get("data", {})
+            before = data.get("stamina_before")
+            if isinstance(before, int) and 0 < before < 5000:
+                weak_days += int(data.get("stamina_days", 1))
+        progress = sum(int(p.get("progress", 0)) for p in (final.get("craft_projects", {}) or {}).values())
+        craft_blocks = sum(amount(e.get("data", {}), "blocks") for e in evs if kind_is(e, "craft_block"))
+        nets_made = sum(1 for e in evs if kind_is(e, "net_completed"))
+        requested_principal = sum(amount(e.get("data", {}), "principal", "amount") for e in applications)
+        funded_principal = sum(amount(e.get("data", {}), "principal", "amount") for e in fundings)
+        paid_principal = sum(amount(e.get("data", {}), "recovered_principal", "paid_principal", "principal") for e in maturities)
+        paid_interest = sum(amount(e.get("data", {}), "recovered_interest", "paid_interest", "interest") for e in maturities)
+        unrecovered = sum(amount(e.get("data", {}), "unpaid_principal", "unrecovered_principal") for e in maturities)
+        matured = len(maturities)
+        metrics.update({
+            "shortage_free_resident_days": sum(e["kind"] == "consume" and e["data"]["shortage"] == 0 for e in evs),
+            "settled_contracts": matured,
+            "defaulted_contracts": sum(e["data"].get("status") == "defaulted" for e in maturities),
+            "unreceived_interest": sum(e["data"].get("unpaid_interest",0) for e in maturities),
+            "shortage_free_days": sum(1 for day in range(1, days + 1) if consume_days[day] == 0),
+            "weak_resident_days": weak_days,
+            "craft_progress": progress,
+            "craft_progress_blocks": craft_blocks,
+            "nets_made": nets_made,
+            "loan_accept_failures": sum(e["kind"] == "loan_accept_failed" for e in evs),
+            "loan_responses": sum(e["kind"] == "loan_accept" for e in evs),
+            "market_offers": sum(e["kind"] == "market_offer" for e in evs),
+            "market_demands": sum(e["kind"] == "market_demand" for e in evs),
+            "trade_failures": sum(e["kind"] == "trade_failed" for e in evs),
+            "loan_applications": len(applications),
+            "application_count": len(applications),
+            "application_principal": requested_principal,
+            "application_rate_bps": weighted_rate(applications),
+            "loan_fundings": len(fundings),
+            "funding_count": len(fundings),
+            "funded_principal": funded_principal,
+            "funding_rate_bps": weighted_rate(fundings),
+            "matured_contracts": matured,
+            "paid_principal": paid_principal,
+            "paid_interest": paid_interest,
+            "unrecovered_principal": unrecovered,
+        })
+        metric_version = "2"
+    else:
+        metric_version = "1"
+    return {"metric_version": metric_version, "metrics": metrics, "daily": daily, "evidence": evidence,
             "facts": {"initial_day": initial["day"], "final_day": days,
                       "fish_unit": "0.001 fish", "initial_food": sum(r["fish"] for r in initial["residents"].values()),
                       "rules_version": config_data["rules_version"]}}
+
+
+def bounded_state_days(initial_state, final_state, events):
+    """Return optional state snapshots attached to observer events.
+
+    This intentionally never fabricates intermediate states; callers can
+    still compute all event-based metrics when a compact archive omits them.
+    """
+    snapshots = []
+    for event in events:
+        state = event.get("data", {}).get("state")
+        if isinstance(state, dict):
+            snapshots.append({"state": state})
+    return snapshots
 
 
 def _primary_activity(labor):
@@ -158,9 +254,17 @@ def build_statistics(config, archive, *, as_of_day=None):
         executed = None if not day_events else {}
         if executed is not None:
             for event in day_events:
-                if event.get("kind") in ("fish", "gather", "craft", "rest"):
+                if event.get("kind") in ("fish", "gather", "craft", "craft_block", "rest"):
                     blocks = event.get("data", {}).get("blocks", 1)
-                    executed[event["kind"]] = executed.get(event["kind"], 0) + blocks
+                    activity = "craft" if event["kind"] == "craft_block" else event["kind"]
+                    executed[activity] = executed.get(activity, 0) + blocks
+        if _dict(config).get("rules_version") in ("0.2.0", "0.3.0"):
+            snapshot = next(d["state"] for d in bounded_days if d["state"]["day"] == day)
+            row["weak_next_day"] = sum(r["active"] and 0 < r.get("stamina",10000) < 5000 for r in snapshot["residents"].values())
+            row["craft_progress"] = sum(p["progress"] for p in snapshot.get("craft_projects",{}).values())
+            row["loan_fundings"] = sum(e["kind"] == "loan_funding" for e in day_events)
+            row["funded_principal"] = sum(e["data"]["principal"] for e in day_events if e["kind"] == "loan_funding")
+            row["active_contracts"] = sum(c["status"] == "active" for c in snapshot.get("contracts",{}).values())
         row["day"] = day
         row["planned_activity_counts"] = planned
         row["executed_labor_blocks"] = executed
@@ -170,7 +274,7 @@ def build_statistics(config, archive, *, as_of_day=None):
         "run_id": archive["run"]["id"],
         "as_of_day": cutoff,
         "last_committed_day": last_committed_day,
-        "metric_version": "1",
+        "metric_version": metrics["metric_version"],
         "status": archive["run"]["status"],
         "source": {
             "planned_activity_counts": "committed day intents; ties use first labor block",

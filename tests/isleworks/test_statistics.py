@@ -15,7 +15,7 @@ class StatisticsTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         store = Store(Path(temp.name) / "run.sqlite3")
         runner = Runner(store)
-        run_id = runner.create(config=ScenarioConfig(days=days), review_enabled=False)
+        run_id = runner.create(config=ScenarioConfig.v02(days=days), review_enabled=False)
         runner.advance(run_id, max_days=days)
         return store, run_id
 
@@ -41,7 +41,7 @@ class StatisticsTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         store = Store(Path(temp.name) / "run.sqlite3")
         runner = Runner(store)
-        config = ScenarioConfig(days=1, initial_fish_units=0)
+        config = ScenarioConfig.v02(days=1, initial_fish_units=0)
         run_id = runner.create(config=config, review_enabled=False)
         runner.advance(run_id)
         result = build_statistics(config, store.archive(run_id))

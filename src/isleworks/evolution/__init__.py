@@ -187,6 +187,13 @@ def review(metrics: dict, config: ScenarioConfig, gateway=None) -> dict:
         "Claims contain no numeric value; the UI will insert the trusted metric value. "
         "Use null proposal when uncertain, when the baseline is healthy, or when failures are technical."
     )
+    if config.rules_version in ("0.2.0", "0.3.0"):
+        prompt += (" This run uses segmented crafting, nutrition stamina and direct credit. "
+                   "Distinguish requested from funded principal, promised rates from realized interest, "
+                   "principal recovery from writeoffs, and financial claims from real food. "
+                   "Consider whether credit changes investment timing, shortage risk and distribution; "
+                   "do not assume more lending is better or declared loan purpose was executed. "
+                   "Use only supplied event evidence and metric keys; no tool, stamina or credit-rule changes are allowed.")
     payload = {"config": config.to_dict(), "parent_hash": config.config_hash,
                "facts": {key: metrics[key] for key in ("metrics", "daily", "evidence", "facts", "run_mode", "decision_counts", "decision_sources") if key in metrics}, "note": "Fish and prices are integer millifish, 1000 units=one fish."}
     raw = gateway.request(prompt, json.dumps(payload, ensure_ascii=False, sort_keys=True),

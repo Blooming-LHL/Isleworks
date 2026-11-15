@@ -21,7 +21,10 @@ from isleworks.storage import Store
 
 def decision(labor=("rest",) * 4, days=1):
     return {"goal": "survive", "rationale": "offline fixture",
-            "days": [{"labor": list(labor), "orders": []} for _ in range(days)]}
+            "days": [{"labor": list(labor), "orders": [],
+                      "credit": {"action": "none", "principal": 0,
+                                 "rate_bps": 0, "request_id": "", "purpose": ""}}
+                     for _ in range(days)]}
 
 
 class RunnerV3AcceptanceTest(unittest.TestCase):
@@ -69,7 +72,11 @@ class RunnerV3AcceptanceTest(unittest.TestCase):
         gateway = ModelGateway("http://localhost:1", "fixture", max_calls=max_calls,
                                decision_mode="json_object", requestor=requestor)
         runner = Runner(store, gateway)
-        run_id = runner.create(config=ScenarioConfig(days=days),
+        # These acceptance cases exercise the legacy single-stage runner
+        # contract (cached resident plans, replay, and per-resident fallback).
+        # Keep that contract explicit now that ScenarioConfig() defaults to
+        # the intraday v0.3 runner.
+        run_id = runner.create(config=ScenarioConfig.v02(days=days),
                                mode="llm", review_enabled=False)
         return runner, store, gateway, run_id
 

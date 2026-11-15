@@ -18,7 +18,7 @@ class ObserverScaleTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             store=Store(Path(temp)/'archive.sqlite3')
             runner=Runner(store)
-            run_id=runner.create(ScenarioConfig(days=1),review_enabled=False)
+            run_id=runner.create(ScenarioConfig.v02(days=1),review_enabled=False)
             runner.advance(run_id)
             # Expand only a committed snapshot into synthetic visualization input;
             # this is not a 10,000-agent economic simulation.
@@ -34,6 +34,11 @@ class ObserverScaleTest(unittest.TestCase):
                     expanded_plans[rid]=p
                     intent=copy.deepcopy(intents[i%len(intents)]);intent['resident_id']=rid;expanded_intents.append(intent)
                 body['state']['residents']=population;body['intents']=expanded_intents
+                # v0.2 snapshots may contain resident-owned craft projects. The
+                # synthetic population intentionally remaps resident IDs, so
+                # retain only the observer payload's population data rather
+                # than leaving projects owned by deleted original IDs.
+                body['state']['craft_projects']={}
                 body['state_hash']=WorldState.from_dict(body['state']).state_hash
                 db.execute('UPDATE days SET body=?,state_hash=?,plans=? WHERE run_id=? AND day=1',
                            (canonical(body),body['state_hash'],canonical(expanded_plans),run_id))

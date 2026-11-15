@@ -10,9 +10,14 @@ from decimal import Decimal
 from typing import Any
 
 FISH = 1000
-RULES_VERSION = "0.1.0"
+LEGACY_RULES_VERSION = "0.1.0"
+V02_RULES_VERSION = "0.2.0"
+RULES_VERSION = "0.3.0"
+LATEST_RULES_VERSION = RULES_VERSION
+MAX_SAFE_INTEGER = 2**53 - 1
 NET_FIBER_COST = 4
 NET_DURABILITY = 20
+V02_NET_DURABILITY = 50
 ACTIONS = frozenset({"fish", "gather", "craft", "rest"})
 
 
@@ -187,25 +192,31 @@ class ScenarioConfig:
     name: str = "baseline"
     days: int = 30
     residents: int = 6
-    initial_fish_units: int = 2000
-    fishing_abundance_percent: int = 100
+    initial_fish_units: int = 1000
+    fishing_abundance_percent: int = 80
     nets_enabled: bool = True
     shock_enabled: bool = False
     parent_hash: str | None = None
     rules_version: str = RULES_VERSION
+    credit_enabled: bool = True
 
     def __post_init__(self) -> None:
         integer(self.days, "days", 1, 30)
         integer(self.residents, "residents", 1, 60)
         integer(self.initial_fish_units, "initial_fish_units", 0, 100000)
-        if type(self.fishing_abundance_percent) is not int or self.fishing_abundance_percent not in (80, 100, 120):
-            raise ValueError("Abundance must be 80, 100 or 120 percent")
+        abundance_values = (40, 60, 80, 100, 120) if self.rules_version in (V02_RULES_VERSION, LATEST_RULES_VERSION) else (80, 100, 120)
+        if type(self.fishing_abundance_percent) is not int or self.fishing_abundance_percent not in abundance_values:
+            raise ValueError("Unsupported fishing abundance for rules version")
         if type(self.nets_enabled) is not bool or type(self.shock_enabled) is not bool:
             raise ValueError("Scenario switches must be booleans")
         if not isinstance(self.name, str) or not self.name or len(self.name) > 100:
             raise ValueError("Invalid scenario name")
-        if self.rules_version != RULES_VERSION:
+        if self.rules_version not in (LEGACY_RULES_VERSION, V02_RULES_VERSION, RULES_VERSION):
             raise ValueError("Unsupported rules version")
+        if type(self.credit_enabled) is not bool:
+            raise ValueError("credit_enabled must be boolean")
+        if self.rules_version == LEGACY_RULES_VERSION and self.credit_enabled:
+            raise ValueError("Credit requires rules 0.2.0")
         if self.parent_hash is not None and (not isinstance(self.parent_hash, str) or len(self.parent_hash) != 64):
             raise ValueError("Invalid parent hash")
 
@@ -214,11 +225,31 @@ class ScenarioConfig:
         return digest(self.to_dict())
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if self.rules_version == LEGACY_RULES_VERSION:
+            data.pop("credit_enabled", None)
+        return data
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> ScenarioConfig:
+        if value.get("rules_version") == LEGACY_RULES_VERSION:
+            return cls.v01(**value)
         return cls(**value)
+
+    @classmethod
+    def v01(cls, **overrides: Any) -> "ScenarioConfig":
+        """Explicit legacy creation, also used to fill old archived defaults."""
+        values = {"initial_fish_units": 2000, "fishing_abundance_percent": 100,
+                  "credit_enabled": False, "rules_version": LEGACY_RULES_VERSION}
+        values.update(overrides)
+        return cls(**values)
+
+    @classmethod
+    def v02(cls, **overrides: Any) -> "ScenarioConfig":
+        values = {"initial_fish_units": 1000, "fishing_abundance_percent": 80,
+                  "credit_enabled": True, "rules_version": V02_RULES_VERSION}
+        values.update(overrides)
+        return cls(**values)
 
 
 @dataclass
@@ -230,6 +261,7 @@ class Resident:
     fiber: int = 0
     hunger: int = 0
     active: bool = True
+    stamina: int = 10000
 
     @property
     def fishing_yield(self) -> int:
@@ -251,23 +283,150 @@ class Net:
     durability: int = NET_DURABILITY
 
 
+def _legacy_resident(resident: Resident, version: str) -> dict[str, Any]:
+    data = asdict(resident)
+    if version == LEGACY_RULES_VERSION:
+        data.pop("stamina", None)
+    return data
+
+
+@dataclass
+class CraftProject:
+    id: str
+    owner: str
+    progress: int = 0
+    invested_fiber: int = 4
+
+    def __post_init__(self) -> None:
+        if type(self.id) is not str or not self.id or type(self.owner) is not str or not self.owner:
+            raise ValueError("invalid project identity")
+        if type(self.progress) is not int or not 0 <= self.progress < 4 or type(self.invested_fiber) is not int or self.invested_fiber != 4:
+            raise ValueError("invalid project progress or material")
+
+
+@dataclass
+class LoanRequest:
+    id: str
+    borrower: str
+    principal: int
+    rate_bps: int
+    purpose: str = ""
+    request_day: int = 0
+    expires_day: int = 0
+    status: str = "open"
+
+    @property
+    def interest(self) -> int:
+        return self.principal * self.rate_bps // 10000
+
+    @property
+    def due(self) -> int:
+        return self.principal + self.interest
+
+    def __post_init__(self) -> None:
+        if type(self.id) is not str or not self.id or len(self.id) > 120: raise ValueError("invalid request id")
+        if type(self.borrower) is not str or not self.borrower: raise ValueError("invalid borrower")
+        if type(self.principal) is not int or not 0 < self.principal <= MAX_SAFE_INTEGER: raise ValueError("invalid principal")
+        if type(self.rate_bps) is not int or not 0 <= self.rate_bps <= MAX_SAFE_INTEGER: raise ValueError("invalid rate")
+        if self.due > MAX_SAFE_INTEGER: raise ValueError("derived due exceeds safe range")
+        if type(self.purpose) is not str or len(self.purpose) > 300: raise ValueError("invalid purpose")
+        if type(self.request_day) is not int or not 1 <= self.request_day <= 30 or type(self.expires_day) is not int or self.expires_day != self.request_day + 1: raise ValueError("invalid request dates")
+        if self.status not in {"open", "withdrawn", "expired", "funded"}: raise ValueError("invalid request status")
+
+
+@dataclass
+class LoanContract:
+    id: str
+    request_id: str
+    lender: str
+    borrower: str
+    principal: int
+    rate_bps: int
+    interest: int
+    due: int
+    issued_day: int
+    due_day: int
+    status: str = "active"
+    paid: int = 0
+    recovered_principal: int = 0
+    recovered_interest: int = 0
+    unpaid_principal: int = 0
+    unpaid_interest: int = 0
+
+    def __post_init__(self) -> None:
+        if any(type(v) is not str or not v for v in (self.id, self.request_id, self.lender, self.borrower)) or self.lender == self.borrower: raise ValueError("invalid contract parties")
+        if type(self.principal) is not int or not 0 < self.principal <= MAX_SAFE_INTEGER: raise ValueError("invalid principal")
+        if type(self.rate_bps) is not int or not 0 <= self.rate_bps <= MAX_SAFE_INTEGER: raise ValueError("invalid rate")
+        if type(self.interest) is not int or type(self.due) is not int or self.due > MAX_SAFE_INTEGER or self.interest != self.principal * self.rate_bps // 10000 or self.due != self.principal + self.interest: raise ValueError("contract terms are not derived")
+        if type(self.issued_day) is not int or type(self.due_day) is not int or self.due_day != self.issued_day + 3 or not 1 <= self.issued_day <= 30 or self.due_day > 30: raise ValueError("invalid contract term")
+        if self.status not in {"active", "repaid", "defaulted"}: raise ValueError("invalid contract status")
+        for n in (self.paid, self.recovered_principal, self.recovered_interest, self.unpaid_principal, self.unpaid_interest):
+            if type(n) is not int or n < 0: raise ValueError("invalid contract accounting")
+        if self.paid != self.recovered_principal + self.recovered_interest or self.recovered_principal > self.principal or self.recovered_interest > self.interest: raise ValueError("inconsistent recovery")
+
+
+@dataclass(frozen=True)
+class CreditIntent:
+    action: str = "none"
+    principal: int = 0
+    rate_bps: int = 0
+    request_id: str = ""
+    purpose: str = ""
+
+    def __post_init__(self) -> None:
+        if type(self.action) is not str or self.action not in {"none", "request", "accept", "withdraw"}:
+            raise ValueError("invalid credit action")
+        if type(self.principal) is not int or self.principal < 0 or self.principal > MAX_SAFE_INTEGER:
+            raise ValueError("principal must be a nonnegative integer")
+        if type(self.rate_bps) is not int or self.rate_bps < 0 or self.rate_bps > MAX_SAFE_INTEGER:
+            raise ValueError("rate_bps must be a nonnegative integer")
+        if type(self.request_id) is not str or type(self.purpose) is not str or len(self.request_id) > 120 or len(self.purpose) > 300:
+            raise ValueError("invalid credit text")
+        if self.action == "none" and (self.principal or self.rate_bps or self.request_id or self.purpose): raise ValueError("none credit intent must be empty")
+        if self.action == "request" and (self.principal <= 0 or self.request_id): raise ValueError("request credit intent requires principal and empty request id")
+        if self.action in {"accept", "withdraw"} and not self.request_id: raise ValueError("request id required")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, value: dict[str, Any]) -> "CreditIntent":
+        return cls(**value)
+
+
 @dataclass
 class WorldState:
     day: int = 0
     residents: dict[str, Resident] = field(default_factory=dict)
     nets: dict[str, Net] = field(default_factory=dict)
     event_seq: int = 0
+    rules_version: str = RULES_VERSION
+    craft_projects: dict[str, CraftProject] = field(default_factory=dict)
+    loan_requests: dict[str, LoanRequest] = field(default_factory=dict)
+    contracts: dict[str, LoanContract] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"day": self.day, "event_seq": self.event_seq,
-                "residents": {k: asdict(v) for k, v in sorted(self.residents.items())},
+        data = {"day": self.day, "event_seq": self.event_seq,
+                "residents": {k: _legacy_resident(v, self.rules_version) for k, v in sorted(self.residents.items())},
                 "nets": {k: asdict(v) for k, v in sorted(self.nets.items())}}
+        if self.rules_version != LEGACY_RULES_VERSION:
+            data.update({"rules_version": self.rules_version,
+                         "craft_projects": {k: asdict(v) for k, v in sorted(self.craft_projects.items())},
+                         "loan_requests": {k: asdict(v) for k, v in sorted(self.loan_requests.items())},
+                         "contracts": {k: asdict(v) for k, v in sorted(self.contracts.items())}})
+        return data
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> WorldState:
-        state = cls(day=value["day"], event_seq=value["event_seq"],
+        version = value.get("rules_version", LEGACY_RULES_VERSION)
+        if version == LEGACY_RULES_VERSION and (value.get("craft_projects") or value.get("loan_requests") or value.get("contracts") or any("stamina" in r and r["stamina"] != 10000 for r in value.get("residents", {}).values())):
+            raise ValueError("legacy state cannot contain v0.2 fields")
+        state = cls(day=value["day"], event_seq=value["event_seq"], rules_version=version,
                     residents={k: Resident(**v) for k, v in value["residents"].items()},
-                    nets={k: Net(**v) for k, v in value["nets"].items()})
+                    nets={k: Net(**v) for k, v in value["nets"].items()},
+                    craft_projects={k: CraftProject(**v) for k, v in value.get("craft_projects", {}).items()},
+                    loan_requests={k: LoanRequest(**v) for k, v in value.get("loan_requests", {}).items()},
+                    contracts={k: LoanContract(**v) for k, v in value.get("contracts", {}).items()})
         state.validate()
         return state
 
@@ -279,6 +438,8 @@ class WorldState:
         return copy.deepcopy(self)
 
     def validate(self) -> None:
+        if self.rules_version not in (LEGACY_RULES_VERSION, V02_RULES_VERSION, RULES_VERSION):
+            raise ValueError("Unsupported rules version")
         integer(self.day, "day", 0, 30)
         integer(self.event_seq, "event_seq")
         for key, resident in self.residents.items():
@@ -287,12 +448,27 @@ class WorldState:
             integer(resident.fish, "fish")
             integer(resident.fiber, "fiber")
             integer(resident.hunger, "hunger")
+            integer(resident.stamina, "stamina", 0, 10000)
             if type(resident.active) is not bool:
                 raise ValueError("Invalid resident status")
         for key, net in self.nets.items():
             if key != net.id or net.owner not in self.residents:
                 raise ValueError("Invalid net ownership")
-            integer(net.durability, "durability", 0, 20)
+            integer(net.durability, "durability", 0, V02_NET_DURABILITY if self.rules_version != LEGACY_RULES_VERSION else NET_DURABILITY)
+        for key, project in self.craft_projects.items():
+            project.__post_init__()
+            if key != project.owner or project.owner not in self.residents or not 0 <= project.progress < 4:
+                raise ValueError("Invalid craft project ownership or progress")
+        seen = set()
+        for key, req in self.loan_requests.items():
+            req.__post_init__()
+            if key != req.id or req.borrower not in self.residents: raise ValueError("Invalid loan request")
+        for key, contract in self.contracts.items():
+            contract.__post_init__()
+            if key != contract.id or contract.lender not in self.residents or contract.borrower not in self.residents: raise ValueError("Invalid contract ownership")
+            if contract.status == "active":
+                if contract.lender in seen or contract.borrower in seen: raise ValueError("resident has multiple active contracts")
+                seen.update((contract.lender, contract.borrower))
 
 
 @dataclass(frozen=True)
@@ -337,6 +513,7 @@ class DailyIntent:
     day: int
     labor: tuple[str, ...] = ("rest", "rest", "rest", "rest")
     orders: tuple[Order, ...] = ()
+    credit: CreditIntent | None = None
 
     def __post_init__(self) -> None:
         integer(self.day, "intent day", 1, 30)
@@ -346,16 +523,25 @@ class DailyIntent:
             raise ValueError("Exactly four valid labor blocks required")
         if type(self.orders) is not tuple or len(self.orders) > 3 or any(not isinstance(o, Order) or o.resident_id != self.resident_id for o in self.orders):
             raise ValueError("At most three owner-matched orders allowed")
+        if self.credit is not None and not isinstance(self.credit, CreditIntent):
+            raise ValueError("credit must be a CreditIntent")
 
     def to_dict(self) -> dict[str, Any]:
-        return {"resident_id": self.resident_id, "day": self.day, "labor": list(self.labor),
+        data = {"resident_id": self.resident_id, "day": self.day, "labor": list(self.labor),
                 "orders": [o.to_dict() for o in self.orders]}
+        if self.credit is not None:
+            data["credit"] = self.credit.to_dict()
+        return data
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> DailyIntent:
         data = dict(value)
         data["labor"] = tuple(data.get("labor", ("rest",) * 4))
         data["orders"] = tuple(Order.from_dict(o) for o in data.get("orders", ()))
+        if data.get("credit") is not None:
+            data["credit"] = CreditIntent.from_dict(data["credit"])
+        else:
+            data.pop("credit", None)
         return cls(**data)
 
 

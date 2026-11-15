@@ -14,17 +14,27 @@ from isleworks.runner import Runner
 from isleworks.storage import Store
 
 
-def scenario(value: str) -> ScenarioConfig:
+def scenario(value: str, rules_version: str = "0.3.0") -> ScenarioConfig:
+    if rules_version not in ("0.2.0", "0.3.0"):
+        raise ValueError("Unsupported rules version")
+    factory = ScenarioConfig if rules_version == "0.3.0" else ScenarioConfig.v02
     if value == "baseline":
-        return ScenarioConfig()
+        return factory()
     if value == "no-nets":
-        return ScenarioConfig(name=value, nets_enabled=False)
+        return factory(name=value, nets_enabled=False)
     if value == "fishing-shock":
-        return ScenarioConfig(name=value, shock_enabled=True)
-    return ScenarioConfig.from_dict(json.loads(Path(value).read_text(encoding="utf-8")))
+        return factory(name=value, shock_enabled=True)
+    if value == "no-credit":
+        if rules_version not in ("0.2.0", "0.3.0"):
+            raise ValueError("Credit comparison requires rules 0.2.0")
+        return factory(name=value, credit_enabled=False)
+    config = ScenarioConfig.from_dict(json.loads(Path(value).read_text(encoding="utf-8")))
+    if config.rules_version == "0.1.0":
+        raise ValueError("0.1.0 配置仅支持历史归档只读查看，不支持新建运行")
+    return config
 
 
-def gateway(args, limit=180):
+def gateway(args, limit=1800):
     if not args.allow_paid:
         raise ValueError("Model calls require --allow-paid and an explicitly configured DEEPSEEK_API_KEY")
     settings = deepseek_settings()
@@ -47,7 +57,10 @@ def main(argv=None):
     parser.add_argument("--db", default="runs/isleworks.sqlite3", help="Local SQLite archive")
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="Start a new economic experiment")
-    run.add_argument("--scenario", default=None, help="baseline, no-nets, fishing-shock or a JSON file")
+    run.add_argument("--scenario", default=None, help="baseline, no-nets, fishing-shock, no-credit or a versioned JSON file")
+    run.add_argument("--rules-version", choices=("0.3.0",), default="0.3.0",
+                     help="Rules for named scenarios; new runs default to 0.3.0")
+    run.add_argument("--use-adopted", action="store_true", help="Use the previously registered/adopted config explicitly")
     run.add_argument("--seed", type=int, default=42)
     run.add_argument("--days", type=int, default=None, help="Short development run (1-30 days)")
     run.add_argument("--mode", choices=("rules", "llm"), default="rules")
@@ -90,7 +103,11 @@ def main(argv=None):
         if args.command == "run":
             if args.mode == "llm":
                 runner.gateway = gateway(args)
-            config = scenario(args.scenario) if args.scenario else store.adopted_config()
+            if args.use_adopted and args.scenario:
+                raise ValueError("Choose --scenario or --use-adopted")
+            config = store.adopted_config() if args.use_adopted else scenario(args.scenario or "baseline", args.rules_version)
+            if config.rules_version == "0.1.0":
+                raise ValueError("已采纳的 0.1.0 配置仅支持历史归档只读查看，请选择 0.3.0 新建运行")
             if args.days is not None:
                 config = replace(config, days=args.days)
             run_id = runner.create(config, seed=args.seed, mode=args.mode,
@@ -114,6 +131,8 @@ def main(argv=None):
         elif args.command == "diagnose":
             output = runner.diagnostics(args.run_id, include_response=args.include_response)
         elif args.command == "review":
+            if args.mode == "llm" and store.run(args.run_id)["config"].get("rules_version") == "0.1.0":
+                raise ValueError("0.1.0 历史归档只支持事实报告，不支持模型复盘")
             output = runner.summarize(args.run_id, gateway(args, 2) if args.mode == "llm" else None)
         else:
             output = runner.screen(args.run_id)

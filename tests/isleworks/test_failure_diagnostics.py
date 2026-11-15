@@ -22,7 +22,7 @@ class FailureDiagnosticsTest(unittest.TestCase):
 
     def test_legacy_errors_are_readable_and_excerpts_are_opt_in(self):
         runner, store = self.make_runner()
-        run_id = runner.create(ScenarioConfig(days=1))
+        run_id = runner.create(ScenarioConfig.v02(days=1))
         store.save_call(run_id, {"id": "legacy", "attempt": 1, "status": "error", "error": "TypeError"})
         store.save_call(run_id, {
             "id": "new", "attempt": 2, "status": "error", "error": "ValueError",
@@ -45,7 +45,7 @@ class FailureDiagnosticsTest(unittest.TestCase):
 
     def test_cli_diagnose_is_offline_and_marks_uncommitted_degraded_decision(self):
         runner, store = self.make_runner()
-        run_id = runner.create(ScenarioConfig(days=1))
+        run_id = runner.create(ScenarioConfig.v02(days=1))
         plan = Plan("fallback", "r1", 1, "rest", (DailyIntent("r1", 1),))
         failure = {"call_id": "c1", "detail": {"stage": "validation", "code": "invalid_type",
                                               "path": "$.schedule", "message": "Expected array"}}
@@ -65,7 +65,7 @@ class FailureDiagnosticsTest(unittest.TestCase):
                               decision_mode="json_object",
                               requestor=lambda *a, **k: {secret: secret, "goal": secret})
         runner.gateway = client
-        run_id = runner.create(ScenarioConfig(days=1), mode="llm")
+        run_id = runner.create(ScenarioConfig.v02(days=1), mode="llm")
         result = runner.advance(run_id)
         self.assertEqual(result["status"], "completed")
         report = runner.diagnostics(run_id, include_response=True)
@@ -86,7 +86,7 @@ class FailureDiagnosticsTest(unittest.TestCase):
         runner.gateway = ModelGateway("http://localhost:1", "fake", input_chars=1,
                                       decision_mode="json_object",
                                       requestor=lambda *a, **k: requests.append(1))
-        run_id = runner.create(ScenarioConfig(days=1), mode="llm")
+        run_id = runner.create(ScenarioConfig.v02(days=1), mode="llm")
         runner.advance(run_id)
         summary = runner.metrics(run_id)["failure_summary"]
         self.assertEqual(requests, [])

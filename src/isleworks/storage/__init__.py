@@ -72,6 +72,8 @@ class Store:
         if mode not in ("rules", "llm") or type(seed) is not int:
             raise ArchiveError("Invalid run mode or seed")
         initial.validate()
+        if initial.rules_version != config.rules_version:
+            raise ArchiveError("Initial state rules do not match config")
         if initial.day != 0:
             raise ArchiveError("New runs start at day zero")
         run_id = uuid4().hex
@@ -142,9 +144,11 @@ class Store:
         plan_body = canonical({key: plan.to_dict() for key, plan in sorted(plans.items())})
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            run = db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+            run = db.execute("SELECT r.status,c.body AS config_body FROM runs r JOIN configs c ON c.hash=r.config_hash WHERE r.id=?", (run_id,)).fetchone()
             if run is None:
                 raise KeyError("Unknown run")
+            if commit.state.rules_version != json.loads(run["config_body"])["rules_version"]:
+                raise ArchiveError("Committed state rules do not match run")
             existing = db.execute("SELECT body,plans FROM days WHERE run_id=? AND day=?", (run_id, commit.state.day)).fetchone()
             if existing is not None:
                 if existing["body"] != body or existing["plans"] != plan_body:
@@ -202,6 +206,34 @@ class Store:
         call_id = str(record["id"])
         with self.connect() as db:
             db.execute("INSERT INTO calls VALUES(?,?,?) ON CONFLICT(run_id,id) DO UPDATE SET body=excluded.body", (run_id, call_id, canonical(record)))
+
+    def model_usage(self, run_id: str) -> dict[str, int]:
+        """Return attempt counts only; prompts and provider output stay private.
+
+        Pending and failed attempts also consume budget. Re-recording the same
+        call ID updates one row and must never count as another attempt.
+        """
+        run = self.run(run_id)
+        counts = {"decision": 0, "review": 0}
+        by_phase, by_resident, degraded = {}, {}, {}
+        with self.connect() as db:
+            for row in db.execute("SELECT body FROM calls WHERE run_id=?", (run_id,)):
+                call = json.loads(row[0]); purpose = call.get("purpose")
+                if purpose in counts:
+                    counts[purpose] += 1
+                if purpose == "decision":
+                    for mapping, key in ((by_phase, call.get("phase")), (by_resident, call.get("resident_id"))):
+                        if key: mapping[key] = mapping.get(key, 0) + 1
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='intraday_decisions'").fetchone():
+                for row in db.execute("SELECT phase,COUNT(*) FROM intraday_decisions WHERE run_id=? AND status='degraded' GROUP BY phase", (run_id,)):
+                    degraded[row[0]] = row[1]
+        limit = run["metadata"].get("decision_call_limit", 0)
+        return {"decision_calls": counts["decision"], "decision_limit": limit,
+                "decision_remaining": max(0, limit-counts["decision"]),
+                "review_calls": counts["review"],
+                "review_limit": 2 if run["metadata"].get("automatic_review") else 0,
+                "decision_by_phase": by_phase, "decision_by_resident": by_resident,
+                "degraded_by_phase": degraded}
 
     def calls(self, run_id: str) -> list[dict[str, Any]]:
         with self.connect() as db:

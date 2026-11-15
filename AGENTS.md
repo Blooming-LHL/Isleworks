@@ -2,7 +2,7 @@
 
 - Canonical project root: `/Users/lhl/Projects/Isleworks`.
 - `/Users/lhl/AlongSite` is a separate project. Do not edit it for Isleworks work.
-- Follow `docs/product-specs/自主经济模拟系统_MVP_v0.1.md`; keep implementation progress explicit.
+- Current implementation follows the v0.3 intraday rules. The v0.1 format remains readable for historical SQLite archives (facts, snapshots, hashes, and statistics only); never create, resume, replay, or request model decisions/reviews for v0.1, and never silently upgrade an old archive.
 - Use Python 3.11 or newer. Core runtime is standard-library-only.
 - Run tests with `PYTHONPATH=src python3.11 -m unittest discover -s tests/isleworks`.
 - Fish balances and prices use integer millifish (1000 units = 1 fish).

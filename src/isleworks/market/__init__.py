@@ -62,7 +62,8 @@ def match_orders(state: WorldState, intents: Iterable[DailyIntent], day: int,
         net_orders = [o for o in resident_orders if o.side == "sell" and o.good == "net"]
         if len({n for o in net_orders for n in o.net_ids}) != sum(o.quantity for o in net_orders):
             rejected.update(o.id for o in net_orders)
-        if any(state.nets[n].durability != 20 for o in net_orders for n in o.net_ids):
+        fresh = 50 if getattr(state, "rules_version", "0.1.0") in ("0.2.0", "0.3.0") else 20
+        if any(state.nets[n].durability != fresh for o in net_orders for n in o.net_ids):
             rejected.update(o.id for o in net_orders)
 
     active = [o for o in valid if o.id not in rejected]

@@ -50,13 +50,13 @@
     target.append(svg); const legend = document.createElement('div'); legend.className = 'legend'; available.forEach((item, index) => { const span = document.createElement('span'); span.innerHTML = `<i style="background:${item.color || colors[index % colors.length]}"></i>${esc(item.label)}`; legend.append(span); }); target.append(legend);
   }
   function renderCards(rows) {
-    const row = rows[rows.length - 1] || {}; const cards = [['食物存量', fish(row.food_stock), '鱼'], ['活跃居民', count(row.active), '人'], ['交易次数', count(row.trades), '笔'], ['缺粮', fish(row.shortage), '鱼']];
+    const row = rows[rows.length - 1] || {}; const cards = [['食物存量', fish(row.food_stock), '鱼'], ['活跃居民', count(row.active), '人'], ['交易次数', count(row.trades), '笔'], ['缺粮', fish(row.shortage), '鱼'], ['无缺粮日', count(state.totals?.shortage_free_days), '日'], ['虚弱居民日', count(state.totals?.weak_resident_days), '人日'], ['申请本金', fish(state.totals?.application_principal), '鱼'], ['已回收本金', fish(state.totals?.paid_principal), '鱼']];
     $('stat-cards').replaceChildren(...cards.map(([title, value, unit]) => { const card = document.createElement('article'); card.className = 'panel stat-card'; card.innerHTML = `<div class="kicker">${esc(title)}</div><div class="value">${esc(value)}</div><small>${esc(unit)} · 第${esc(row.day ?? '—')}日</small>`; return card; }));
   }
   function renderTable(rows) {
-    const headers = [['day', '日'], ['food_stock', '存量（鱼）'], ['food_produced', '产出（鱼）'], ['food_consumed', '消耗（鱼）'], ['shortage', '缺粮（鱼）'], ['active', '活跃人数'], ['trades', '交易'], ['nets_made', '渔网']];
+    const headers = [['day', '日'], ['food_stock', '存量（鱼）'], ['food_produced', '产出（鱼）'], ['food_consumed', '消耗（鱼）'], ['shortage', '缺粮（鱼）'], ['active', '活跃人数'], ['trades', '交易'], ['nets_made', '完工渔网'], ['weak_next_day', '次日虚弱人数'], ['craft_progress', '在制工程进度'], ['loan_fundings', '放款笔数'], ['funded_principal', '放款本金（鱼）'], ['active_contracts', '履约中合约']];
     $('data-table').querySelector('thead').innerHTML = `<tr>${headers.map(([, label]) => `<th scope="col">${label}</th>`).join('')}</tr>`;
-    $('data-table').querySelector('tbody').innerHTML = rows.map((row) => `<tr>${headers.map(([key]) => `<td>${key === 'day' ? esc(row[key] ?? '—') : esc(['food_stock', 'food_produced', 'food_consumed', 'shortage'].includes(key) ? fish(row[key]) : count(row[key]))}</td>`).join('')}</tr>`).join('');
+    $('data-table').querySelector('tbody').innerHTML = rows.map((row) => `<tr>${headers.map(([key]) => `<td>${key === 'day' ? esc(row[key] ?? '—') : esc(['food_stock', 'food_produced', 'food_consumed', 'shortage', 'funded_principal'].includes(key) ? fish(row[key]) : count(row[key]))}</td>`).join('')}</tr>`).join('');
   }
   function renderActivity(rows) {
     const key = state.mode === 'planned' ? 'planned_activity_counts' : 'executed_labor_blocks'; const merged = new Map(); rows.forEach((row) => { if (row[key] && typeof row[key] === 'object' && !Array.isArray(row[key])) Object.keys(row[key]).forEach((name) => merged.set(name, true)); });

@@ -7,7 +7,7 @@ from isleworks.evolution import (REVIEW_VERSION, ReviewValidationError,
 
 class ReviewV2Test(unittest.TestCase):
     def setUp(self):
-        self.config = ScenarioConfig()
+        self.config = ScenarioConfig.v01()
         self.metrics = {"metrics": {"nets_made": 11, "nets_broken": 10},
                         "evidence": {f"e{i}": {"kind": "event"} for i in range(28)},
                         "decision_counts": {"degraded": 0, "ok": 20}}

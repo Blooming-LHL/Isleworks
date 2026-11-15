@@ -11,8 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import Any
 
-from isleworks.agents import LLMStrategy, RuleStrategy, build_context, needs_replan
-from isleworks.agents.decision import CONTRACT_VERSION, DECISION_SCHEMA, prepare_decision, validate_today
+from isleworks.agents import LLMStrategy, RuleStrategy, build_context, needs_replan, protocol_for_rules
+from isleworks.agents.decision import prepare_decision, validate_today
 from isleworks.analysis import build_metrics
 from isleworks.domain import DailyIntent, Plan, ScenarioConfig, WorldState, digest
 from isleworks.engine import init_world, step_day
@@ -29,9 +29,11 @@ class Runner:
 
     def create(self, config: ScenarioConfig | None = None, *, seed: int = 42,
                mode: str = "rules", review_enabled: bool = True) -> str:
+        config = config if config is not None else ScenarioConfig()
+        if config.rules_version == "0.1.0":
+            raise ArchiveError("0.1.0 仅支持历史归档只读查看，不支持新建运行")
         if mode == "llm" and self.gateway is None:
             raise ValueError("LLM mode requires an explicitly configured model gateway")
-        config = config or self.store.adopted_config()
         metadata = {"rules_version": config.rules_version, "review_enabled": review_enabled,
                     "automatic_review": bool(review_enabled and self.review_factory is not None),
                     "model": None if mode == "rules" else self.gateway.model,
@@ -40,32 +42,63 @@ class Runner:
                         "injected test transport" if getattr(self.gateway, "requestor", None) is not None
                         else "HTTP model")}
         if mode == "llm":
-            metadata.update(decision_contract=CONTRACT_VERSION,
-                            compiler_version="resident_compiler_v1",
-                            prompt_version=LLMStrategy.PROMPT_VERSION,
-                            preflight_version="today_preflight_v1",
-                            decision_profile=self.gateway.decision_identity(DECISION_SCHEMA))
+            protocol = protocol_for_rules(config.rules_version)
+            metadata.update(decision_contract=protocol["contract_version"],
+                            compiler_version=protocol["compiler_version"],
+                            prompt_version=protocol["prompt_version"],
+                            preflight_version=protocol["preflight_version"],
+                            decision_profile=self.gateway.decision_identity(protocol["schema"]))
+            if config.rules_version in ("0.2.0", "0.3.0"):
+                metadata["decision_rules_hash"] = config.config_hash
+            if config.rules_version == "0.3.0":
+                from isleworks.agents.intraday import SCHEMAS
+                metadata["intraday_schema_hashes"] = {name: digest(schema) for name, schema in SCHEMAS.items()}
         return self.store.create_run(config, init_world(config), seed, mode, metadata)
+
+    def validate_model_identity(self, run: dict[str, Any]) -> None:
+        """Check resume identity before a web job is started; never call a model."""
+        if run.get("config", {}).get("rules_version") == "0.1.0":
+            raise ArchiveError("0.1.0 仅支持历史归档只读查看，不支持模型续跑")
+        if run["mode"] != "llm":
+            return
+        config = ScenarioConfig.from_dict(run["config"])
+        if config.config_hash != run["config_hash"]:
+            raise ArchiveError("Archived config hash mismatch")
+        protocol = protocol_for_rules(config.rules_version)
+        if run["metadata"].get("decision_contract") != protocol["contract_version"]:
+            raise ArchiveError("Legacy LLM protocol: create a new run; archive and replay remain available")
+        if config.rules_version == "0.3.0":
+            from isleworks.agents.intraday import SCHEMAS
+            expected = {name: digest(schema) for name, schema in SCHEMAS.items()}
+            if run["metadata"].get("intraday_schema_hashes") != expected:
+                raise ArchiveError("Resume requires the original intraday phase contracts")
+        if (self.gateway is None or self.gateway.model != run["metadata"]["model"]
+                or self.gateway.decision_identity(protocol["schema"]) != run["metadata"]["decision_profile"]
+                or run["metadata"].get("prompt_version") != protocol["prompt_version"]
+                or run["metadata"].get("compiler_version") != protocol["compiler_version"]
+                or run["metadata"].get("preflight_version") != protocol["preflight_version"]
+                or (config.rules_version in ("0.2.0", "0.3.0") and run["metadata"].get("decision_rules_hash") != config.config_hash)):
+            raise ArchiveError("Resume requires the original model, route, adapter, contract and prompt")
 
     def advance(self, run_id: str, *, max_days: int | None = None,
                 cancel: threading.Event | None = None, delay: float = 0) -> dict[str, Any]:
         run = self.store.run(run_id)
+        if run["config"].get("rules_version") == "0.1.0":
+            raise ArchiveError("0.1.0 仅支持历史归档只读查看，不支持续跑")
+        if run["config"].get("rules_version") == "0.3.0":
+            from isleworks.runner.intraday import advance_intraday
+            return advance_intraday(self, run_id, max_days=max_days, cancel=cancel, delay=delay)
         if run["status"] in ("completed", "collapsed", "error"):
             if run["status"] != "error":
                 self.finalize_reports(run_id)
             return run
         config = ScenarioConfig.from_dict(run["config"])
+        if config.config_hash != run["config_hash"]:
+            raise ArchiveError("Archived config hash mismatch")
         mode = run["mode"]
         strategy = RuleStrategy()
         if mode == "llm":
-            if run["metadata"].get("decision_contract") != CONTRACT_VERSION:
-                raise ArchiveError("Legacy LLM protocol: create a new run; archive and replay remain available")
-            if (self.gateway is None or self.gateway.model != run["metadata"]["model"]
-                    or self.gateway.decision_identity(DECISION_SCHEMA) != run["metadata"]["decision_profile"]
-                    or run["metadata"].get("prompt_version") != LLMStrategy.PROMPT_VERSION
-                    or run["metadata"].get("compiler_version") != "resident_compiler_v1"
-                    or run["metadata"].get("preflight_version") != "today_preflight_v1"):
-                raise ArchiveError("Resume requires the original model, route, adapter, contract and prompt")
+            self.validate_model_identity(run)
             strategy = LLMStrategy(self.gateway)
         self.store.claim(run_id)
         completed = 0
@@ -119,11 +152,13 @@ class Runner:
                 def decide(rid: str) -> tuple[str, Plan]:
                     context = build_context(config, state, rid, recent_events=recent, market_summary=market)
                     context["run_id"] = run_id
+                    if config.rules_version == "0.2.0":
+                        context["config_hash"] = config.config_hash
                     old = plans.get(rid)
                     if old is not None:
                         context["current_plan"] = old.to_dict()
                     replan = needs_replan(old, context)
-                    if mode == "llm" and old is not None and old.for_day(context["day"]) is not None:
+                    if (mode == "llm" or config.rules_version == "0.2.0") and old is not None and old.for_day(context["day"]) is not None:
                         try:
                             validate_today(old, context)
                         except (ValueError, KeyError, TypeError) as exc:
@@ -161,6 +196,8 @@ class Runner:
                                                  call_id=saved["id"])
                             else:
                                 plan = strategy.plan(context)
+                                if mode == "rules" and config.rules_version == "0.2.0":
+                                    validate_today(plan, context)
                             status = "ok"
                             source = "model" if mode == "llm" else "rule_baseline"
                         except ArchiveError:
@@ -273,7 +310,7 @@ class Runner:
                    detail.get("path") or "")
             reasons[key] = reasons.get(key, 0) + 1
             item = {name: call.get(name) for name in
-                    ("id", "purpose", "resident_id", "day", "attempt", "retry", "error", "output_mode",
+                    ("id", "purpose", "resident_id", "day", "phase", "attempt", "retry", "error", "output_mode",
                      "contract_version", "finish_reason", "provider_request_id")}
             item["error_detail"] = detail
             if call.get("errors"):
@@ -288,6 +325,15 @@ class Runner:
         degraded = [{"day": d["day"], "resident_id": d["resident_id"],
                      "committed": d["day"] <= committed_day, "failure": d.get("failure")}
                     for d in archive["decisions"] if d["status"] == "degraded"]
+        if run["config"].get("rules_version") == "0.3.0":
+            degraded = []
+            with self.store.connect() as db:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='intraday_decisions'").fetchone():
+                    for row in db.execute("SELECT day,phase,resident_id,decision FROM intraday_decisions WHERE run_id=? AND status='degraded' ORDER BY day,phase,resident_id", (run_id,)):
+                        body = json.loads(row["decision"])
+                        degraded.append({"day":row["day"], "phase":row["phase"], "resident_id":row["resident_id"],
+                                         "committed":row["day"] <= committed_day,
+                                         "failure":body.get("details",{}).get("failure")})
         return {"run_id": run_id, "status": run["status"], "run_error": run["error"],
                 "channel_disabled": run["metadata"].get("channel_disabled", False),
                 "committed_day": committed_day, "failed_attempts": len(failures),
@@ -300,7 +346,8 @@ class Runner:
         facts = self.summarize(run_id)
         run = self.store.run(run_id)
         model = None
-        if run["metadata"].get("review_enabled", True):
+        if (run["metadata"].get("review_enabled", True)
+                and run["config"].get("rules_version") != "0.1.0"):
             model = self.summarize(run_id, automatic=True)
         return {"facts_report": facts, "llm_review": model}
 
@@ -309,6 +356,8 @@ class Runner:
         if run["status"] not in ("completed", "collapsed"):
             raise ArchiveError("Only economically completed runs can be reviewed")
         wants_model = gateway is not None or automatic
+        if wants_model and run["config"].get("rules_version") == "0.1.0":
+            raise ArchiveError("0.1.0 历史归档只支持事实报告，不支持模型复盘")
         version = REVIEW_VERSION if wants_model else "1"
         existing = self.store.review(run_id, version)
         retry_configuration = (wants_model and existing is not None and
@@ -407,6 +456,12 @@ class Runner:
         return result
 
     def replay(self, run_id: str) -> dict[str, Any]:
+        run = self.store.run(run_id)
+        if run["config"].get("rules_version") == "0.1.0":
+            raise ArchiveError("0.1.0 历史归档不支持重放；可使用事实报告和统计信息")
+        if run["config"].get("rules_version") == "0.3.0":
+            from isleworks.runner.intraday import replay_intraday
+            return replay_intraday(self,run_id)
         archive = self.store.archive(run_id)
         config = ScenarioConfig.from_dict(archive["run"]["config"])
         state = init_world(config)

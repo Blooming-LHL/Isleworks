@@ -47,9 +47,24 @@ class AutoReviewTest(unittest.TestCase):
 
     def complete(self, *, runner=None, review_enabled=True):
         runner = runner or Runner(self.store)
-        run_id = runner.create(ScenarioConfig(days=1), review_enabled=review_enabled)
+        run_id = runner.create(ScenarioConfig.v02(days=1), review_enabled=review_enabled)
         self.assertEqual(runner.advance(run_id)["status"], "completed")
         return run_id
+
+    def test_low_abundance_generates_fact_and_model_review(self):
+        from isleworks.evolution import validate_proposal
+        for abundance in (40, 60):
+            with self.subTest(abundance=abundance):
+                calls = []
+                config = ScenarioConfig.v02(days=1, fishing_abundance_percent=abundance)
+                runner = Runner(self.store, review_factory=self.review_factory(calls))
+                run_id = runner.create(config, review_enabled=True)
+                self.assertEqual(runner.advance(run_id)["status"], "completed")
+                self.assertEqual(self.store.review(run_id, "1")["status"], "offline")
+                self.assertEqual(self.store.latest_model_review(run_id)["status"], "no_change")
+                self.assertEqual(len(calls), 1)
+                with self.assertRaises(ValueError):
+                    validate_proposal(config, {"parent_hash":config.config_hash,"fishing_abundance_percent":120})
 
     def test_plain_programmatic_runner_is_offline_and_facts_are_version_one(self):
         runner = Runner(self.store)

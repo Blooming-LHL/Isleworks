@@ -176,7 +176,7 @@ class ModelGateway:
                       "messages_hash": hashlib.sha256(
                           json.dumps(self._safe(messages), ensure_ascii=False).encode()).hexdigest()}
             if trace:
-                record.update({key: trace[key] for key in ("resident_id", "day", "context_hash") if key in trace})
+                record.update({key: trace[key] for key in ("resident_id", "day", "context_hash", "phase") if key in trace})
             self._record(record)  # Must persist before any provider call; failure is not retryable.
             result = None
             failed_output = None
