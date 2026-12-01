@@ -207,18 +207,19 @@ class Store:
         with self.connect() as db:
             db.execute("INSERT INTO calls VALUES(?,?,?) ON CONFLICT(run_id,id) DO UPDATE SET body=excluded.body", (run_id, call_id, canonical(record)))
 
-    def model_usage(self, run_id: str) -> dict[str, int]:
-        """Return attempt counts only; prompts and provider output stay private.
+    def model_usage(self, run_id: str) -> dict[str, Any]:
+        """Return attempt and token counts; prompts and provider output stay private.
 
         Pending and failed attempts also consume budget. Re-recording the same
         call ID updates one row and must never count as another attempt.
         """
         run = self.run(run_id)
         counts = {"decision": 0, "review": 0}
+        calls, stage_decisions = [], []
         by_phase, by_resident, degraded = {}, {}, {}
         with self.connect() as db:
             for row in db.execute("SELECT body FROM calls WHERE run_id=?", (run_id,)):
-                call = json.loads(row[0]); purpose = call.get("purpose")
+                call = json.loads(row[0]); calls.append(call); purpose = call.get("purpose")
                 if purpose in counts:
                     counts[purpose] += 1
                 if purpose == "decision":
@@ -227,13 +228,29 @@ class Store:
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='intraday_decisions'").fetchone():
                 for row in db.execute("SELECT phase,COUNT(*) FROM intraday_decisions WHERE run_id=? AND status='degraded' GROUP BY phase", (run_id,)):
                     degraded[row[0]] = row[1]
+                for row in db.execute("SELECT status,decision FROM intraday_decisions WHERE run_id=?", (run_id,)):
+                    stage_decisions.append({"status":row[0],"decision":json.loads(row[1])})
+            resident_days = db.execute("SELECT COUNT(*) FROM decisions WHERE run_id=? AND day<=(SELECT MAX(day) FROM days WHERE run_id=?)", (run_id,run_id)).fetchone()[0]
         limit = run["metadata"].get("decision_call_limit", 0)
-        return {"decision_calls": counts["decision"], "decision_limit": limit,
+        from isleworks.analysis.usage import summarize_usage
+        tokens = summarize_usage(calls, stage_decisions, resident_days)
+        return {"tokens": tokens, "decision_calls": counts["decision"], "decision_limit": limit,
                 "decision_remaining": max(0, limit-counts["decision"]),
                 "review_calls": counts["review"],
                 "review_limit": 2 if run["metadata"].get("automatic_review") else 0,
                 "decision_by_phase": by_phase, "decision_by_resident": by_resident,
                 "degraded_by_phase": degraded}
+
+    def decision_token_usage(self, run_id: str, **filters) -> dict[str, Any]:
+        """Read per-resident decision costs without disclosing prompts or responses."""
+        self.run(run_id)
+        decisions = []
+        with self.connect() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='intraday_decisions'").fetchone():
+                for row in db.execute("SELECT day,phase,resident_id,status,decision FROM intraday_decisions WHERE run_id=?", (run_id,)):
+                    decisions.append({"day":row[0],"phase":row[1],"resident_id":row[2],"status":row[3],"decision":json.loads(row[4])})
+        from isleworks.analysis.token_details import decision_token_details
+        return decision_token_details(self.calls(run_id), decisions, **filters)
 
     def calls(self, run_id: str) -> list[dict[str, Any]]:
         with self.connect() as db:

@@ -44,3 +44,21 @@ Isleworks 是本地运行的经济模拟项目：按配置创建岛屿，以居�
 ## v0.3 日内阶段与恢复
 
 [日内运行器](src/isleworks/runner/intraday.py) 依次协调公告、借款、响应、放款、购买和劳动；[阶段引擎](src/isleworks/engine/intraday.py) 通过账本结算实际资源，[阶段归档](src/isleworks/storage/intraday.py) 保留决策、状态及哈希，恢复不重复结算。观察器只公开公告和成交事实，已完成日才进入日终统计。规则居民使用明确的简化策略，模型居民使用分阶段结构化决策；程序风险反馈不强制禁止缺粮计划。
+
+
+## 居民决策运行层（resident-runtime-v1）
+
+新 v0.3 运行在创建时读取根目录 [config.toml](config.toml)，并冻结策略、预算及哈希；加载与校验见 [runtime_config](src/isleworks/runtime_config.py)。[resident_runtime](src/isleworks/agents/resident_runtime.py) 负责阶段观察投影、有限记忆和授权复用判定。授权、起始日、到期日及失效依据与最终阶段决策保存在同一条记录中，不增加第二份资产账本。
+
+同阶段仍由 Runner 调用结构化决策接口；引擎预测负责计算，资产变更仍在引擎内。新公告使相关空操作意向失效，自身结算和工具/工程/劳动额度变化会使劳动意向提前重评。有限 ReAct 和 Harness 集成不属于当前实现。
+
+[用量汇总](src/isleworks/analysis/usage.py) 从供应商记录统计 tokens、缓存、纠错及复议，并区分新决策、复用、跳过、规则与降级；浏览器只接收计数。旧归档不改哈希，不在续跑中升级协议。
+
+
+## resident-runtime-v2：日基础决策与事件调用
+
+新模型实验默认采用 `daily_base`，`staged` 保留逐阶段对照；模式和契约哈希在创建时冻结。日基础决策是 announcement 经济阶段内先收集的私有决策记录，并非新增交易窗口；只有所有基础公告收集后才统一发布。经济 PHASES 和账本结算顺序保持稳定，历史重放不需要改写旧事件。
+
+[daily_decisions](src/isleworks/agents/daily_decisions.py) 定义组合契约、行动事实和有限条件授权；[日内运行器](src/isleworks/runner/intraday.py) 处理请求恢复、事件唤醒和来源派生。基础决策与附带授权存入原 intraday_decisions，使用独立 daily_base 身份；派生公告和备用劳动引用来源，不重复请求或计费。
+
+放款和交易仍只有引擎可以改变资产。条件购买先验证本人的本日贷款状态、指定卖单、价格、数量和实际余额，再进入既有竞争流程。失效不会改买其他商品；计划无效、风险改变或实际成交时劳动前重评。Token 明细保留 source_decision 引用。

@@ -193,3 +193,68 @@ PYTHONPATH=src python3.11 -m unittest discover -s tests/isleworks -v
 ```
 
 本次 v0.2 只运行离线验证，真实模型测试默认跳过。当前保守规则策略提出过借款请求，但五种子对照中没有贷款成交；成功放款、利息、违约和 Strict 决策链路由独立离线用例验证，不据此宣称信用提高了经济表现。浏览器连接工具不可用，未完成视觉截图验收。
+
+
+## 居民决策配置与 Token 用量
+
+项目根目录的 `config.toml` 配置模型决策调度，每项附有注释。默认 `[agent] decision_mode = "daily_base"`，每天先生成基础决策，关键事件才追加调用。以下跨日复用参数仅用于 `decision_mode = "staged"` 对照模式：
+
+- `labor_valid_days = 2`：劳动计划包含生成当天共有效两天，第三天重新决策；沿用不会续期。
+- `abstention_valid_days = 2`：明确不参与某阶段的意向最长两天；新公告或相关状态变化会提前失效。
+- `enabled = false`：关闭跨日复用；没有模型明确授权的决策也不会自动复用。
+- `[agent.budget]` 配置每轮居民决策的 token 预算和每居民每天每阶段的请求上限，格式纠错及风险复议共用预算。
+
+默认启动方式保持不变。可为新实验或网页服务指定另一份 TOML：
+
+```sh
+PYTHONPATH=src python3.11 -m isleworks run --config /path/to/config.toml --mode rules --no-llm-review
+PYTHONPATH=src python3.11 -m isleworks serve --config /path/to/config.toml --no-llm-review
+```
+
+服务在新建实验时读取配置；实验保存完整策略和哈希，续跑不读取文件的新值。显式指定的文件不存在、未知字段或非法值会报错；默认文件不存在时使用内置默认值。模型连接与密钥仍在 `.env` 中设置，不要写入 TOML。
+
+模型仍通过分阶段结构化接口决策，不运行 ReAct 工具循环。食物预测由引擎计算，只有实际缺粮风险保留一次自主复议；不再为了模型填写错误的结余数字额外调用。公开公告仍可见，自借在模型输出预检时拒绝。
+
+网页调用预算区域展示输入/输出 tokens、缓存命中、每居民每天平均用量、复用次数和缺失 usage 次数；`show` 输出的 `metrics.model_usage` 和运行结果也包含分阶段、纠错/复议分类统计。缺失 usage 不表示免费，token 预算采用调用前保守估算和返回后对账，不是精确金额上限。
+
+旧版 v0.3 模型协议的归档保持可查看和重放；旧版未完成运行需新建实验，不能在续跑时静默切换本次策略。实际模型成本和经济行为的对照结论仍需单独授权真实实验。
+
+### 查看每位居民每次决策的 Token
+
+重启网页服务后，导航中的「决策 Token」（`/usage.html`）可选择实验、居民、日期和阶段。默认按已知总 tokens 从高到低排列；展开一项，查看首次请求、格式/前提纠错、风险复议和其中每次请求的输入、输出、缓存及失败码。复用、跳过和规则决策没有请求时显示 0；缺失供应商 usage 时标记未知/已知下限，不能等同于免费。
+
+一次决策定义为同一居民、同一天、同一阶段，可能包含多次请求；自动复盘单独统计。缓存命中已经包含在输入 tokens 中，不重复相加。输入字段只展示字符大小帮助定位上下文膨胀，不展示完整提示词、私人状态或凭据，也不把字符数当成 token 分摊。
+
+CLI 同样可离线查看（读取归档，不调用模型）：
+
+```sh
+PYTHONPATH=src python3.11 -m isleworks tokens RUN_ID --limit 25
+PYTHONPATH=src python3.11 -m isleworks tokens RUN_ID --resident r5 --day 4 --phase labor
+PYTHONPATH=src python3.11 -m isleworks tokens RUN_ID --page 2 --limit 25
+```
+
+查看 2026-12-01 的六轮对比实验时，需指定独立数据库：
+
+```sh
+PYTHONPATH=src python3.11 -m isleworks --db runs/token-comparison-2026-12-01/comparison.sqlite3 serve --no-llm-review
+```
+
+API：`GET /api/runs/RUN_ID/token-usage?resident=r5&day=4&phase=labor&page=1&limit=25`。分页每页最多 100 项，查询仅返回计数和诊断元数据，不发送模型输入输出正文。
+
+
+### 每日基础决策与事件调用
+
+新实验默认使用 `resident-runtime-v2` 的 `daily_base` 模式：每名居民日初一次生成商品公告、备用劳动计划和市场关注方式。平静、无纠错且条件未变化的一天，可以只调用一次模型。公开新机会、居民明确要求重新考虑融资、合格借款请求、自身实际成交、工具/工程/劳动额度/债务或缺粮风险变化，会在原经济阶段追加决策。
+
+备用计划只授权当天；它不会因为配置了两天有效期而自动执行到明天。跨日复用保留在 `staged` 模式供对照，两个机制不要混淆。新模式的资金和消费规则不变，也没有 ReAct/Harness 工具循环。
+
+借款阶段可同时提交指定卖单、数量、价格上限和是否必须本人本笔贷款到账的条件购买。程序只在贷款结算后、实际资金和卖单条件满足时提交原购买流程，不更换标的、不追买。没有授权时仍可追加购买决策；实际资产改变后重新考虑劳动。
+
+「决策 Token」页新增 `daily_base` 请求和来源引用。公告或劳动派生记录不重复计费，条件购买费用计入原融资决策；纠错、风险反馈仍按每次实际请求计数。
+
+可在 `config.toml` 中显式改成 `[agent] decision_mode = "staged"` 做逐阶段对照。模式、配置和 schema 身份在新建实验时冻结，改文件不改变旧实验。旧 v1 未完成实验不能静默升级为 v2，需新建；所有历史归档继续可读和重放。
+
+离线无交易策略验证中，同样六居民五天，关闭跨日复用的 staged 发出 72 次模拟请求，daily_base 为 30 次。该数字是调用路径测试，不是供应商真实 Token 节省比例。完整说明见[实施记录](docs/exec-plans/completed/每日基础决策与事件调用.md)。
+
+
+真实短轮次对比已完成：相同参数下三对实验，逐阶段模式 298 次请求、369,140 tokens；每日基础模式 165 次请求、269,826 tokens，分别下降约 44.6% 和 26.9%。条件购买未真实触发，经济行为仍有缺粮/退出信号，不据此宣称完整模拟质量达标，见[真实测试分析报告](docs/exec-plans/completed/每日基础决策真实模型对比实验_2026-12-01.md)。

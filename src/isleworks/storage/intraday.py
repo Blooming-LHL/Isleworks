@@ -172,7 +172,7 @@ class IntradayStore:
     ) -> DecisionRecord:
         """Save one resident decision; identical retries are no-ops."""
 
-        self._validate(run_id, day, phase)
+        self._validate(run_id, day, "announcement" if phase=="daily_base" else phase)
         if not isinstance(resident_id, str) or not resident_id:
             raise ValueError("resident_id must be a non-empty string")
         if not isinstance(context_hash, str) or not context_hash:
@@ -198,7 +198,7 @@ class IntradayStore:
         return DecisionRecord(run_id, day, phase, resident_id, context_hash, json.loads(body), status, now)
 
     def decisions(self, run_id: str, day: int, phase: str) -> list[DecisionRecord]:
-        self._validate(run_id, day, phase)
+        self._validate(run_id, day, "announcement" if phase=="daily_base" else phase)
         with self.store.connect() as db:
             rows = db.execute(
                 "SELECT * FROM intraday_decisions WHERE run_id=? AND day=? AND phase=? ORDER BY resident_id",

@@ -81,7 +81,8 @@ def intraday_projection(store, run, cutoff, latest):
 
 
 class Manager:
-    def __init__(self, store, review_factory=None, decision_factory=None):
+    def __init__(self, store, review_factory=None, decision_factory=None, config_path=None):
+        self.config_path = config_path
         self.store = store
         self.review_factory = review_factory
         self.decision_factory = decision_factory
@@ -156,8 +157,8 @@ class Manager:
                 thread.join(timeout=5)
 
 
-def make_server(store: Store, port: int = 8765, *, review_factory=None, decision_factory=None):
-    manager, token = Manager(store, review_factory, decision_factory), secrets.token_urlsafe(32)
+def make_server(store: Store, port: int = 8765, *, review_factory=None, decision_factory=None, config_path=None):
+    manager, token = Manager(store, review_factory, decision_factory, config_path), secrets.token_urlsafe(32)
     web = Path(__file__).with_name("web")
 
     class Handler(BaseHTTPRequestHandler):
@@ -192,7 +193,14 @@ def make_server(store: Store, port: int = 8765, *, review_factory=None, decision
                     self.send({"runs": store.list_runs()})
                 elif url.path.startswith("/api/runs/"):
                     parts = url.path.strip("/").split("/")
-                    if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "observer":
+                    if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "token-usage":
+                        query = parse_qs(url.query)
+                        filters = {key: query[key][0] for key in ("resident", "phase") if key in query}
+                        for key in ("day", "page", "limit"):
+                            if key in query: filters[key] = int(query[key][0])
+                        self.send(store.decision_token_usage(parts[2], **filters))
+                        return
+                    elif len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "observer":
                         run_id = parts[2]
                         run = store.run(run_id)
                         requested = parse_qs(url.query).get("day", ["last"])[0]
@@ -297,13 +305,13 @@ def make_server(store: Store, port: int = 8765, *, review_factory=None, decision
                     filename = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js",
                                 "/review.js": "review.js", "/style.css": "style.css",
                                 "/pixel-scene.js": "pixel-scene.js", "/statistics.html": "statistics.html",
-                                "/statistics.js": "statistics.js", "/statistics.css": "statistics.css"}.get(url.path)
+                                "/statistics.js": "statistics.js", "/statistics.css": "statistics.css", "/usage.html": "usage.html", "/usage.js": "usage.js"}.get(url.path)
                     if filename is None:
                         self.send({"error": "Not found"}, 404)
                         return
                     body = (web / filename).read_bytes()
                     self.send_response(200)
-                    self.send_header("Content-Type", {"index.html":"text/html; charset=utf-8", "app.js":"text/javascript; charset=utf-8", "review.js":"text/javascript; charset=utf-8", "style.css":"text/css; charset=utf-8", "pixel-scene.js":"text/javascript; charset=utf-8", "statistics.html":"text/html; charset=utf-8", "statistics.js":"text/javascript; charset=utf-8", "statistics.css":"text/css; charset=utf-8"}[filename])
+                    self.send_header("Content-Type", {"index.html":"text/html; charset=utf-8", "app.js":"text/javascript; charset=utf-8", "review.js":"text/javascript; charset=utf-8", "style.css":"text/css; charset=utf-8", "pixel-scene.js":"text/javascript; charset=utf-8", "statistics.html":"text/html; charset=utf-8", "statistics.js":"text/javascript; charset=utf-8", "statistics.css":"text/css; charset=utf-8", "usage.html":"text/html; charset=utf-8", "usage.js":"text/javascript; charset=utf-8"}[filename])
                     self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
                     self.send_header("X-Content-Type-Options", "nosniff")
                     self.end_headers()
@@ -355,7 +363,7 @@ def make_server(store: Store, port: int = 8765, *, review_factory=None, decision
                     if mode == "llm":
                         # Configuration is checked synchronously, before archiving a run.
                         gateway = manager.model_gateway(max_calls)
-                    runner = Runner(store, gateway=gateway, review_factory=manager.review_factory)
+                    runner = Runner(store, gateway=gateway, review_factory=manager.review_factory, config_path=manager.config_path)
                     run_id = runner.create(config, seed=body.get("seed", 42), mode=mode,
                                            review_enabled=manager.review_factory is not None)
                     manager.launch(run_id, gateway=gateway, allow_paid=allow_paid)
@@ -393,8 +401,11 @@ def make_server(store: Store, port: int = 8765, *, review_factory=None, decision
     return ObserverServer(("127.0.0.1", port), Handler)
 
 
-def serve(store, port=8765, *, automatic_review=True):
-    server = make_server(store, port,
+def serve(store, port=8765, *, automatic_review=True, config_path=None):
+    from isleworks.runtime_config import load_runtime_config
+    settings = load_runtime_config(config_path)
+    print(f"居民决策配置：{settings['source']}；有效期 {settings['decision_reuse']['labor_valid_days']} 日", flush=True)
+    server = make_server(store, port, config_path=config_path,
                          review_factory=configured_review_gateway if automatic_review else None,
                          decision_factory=configured_decision_gateway)
     print(f"Isleworks observer: http://127.0.0.1:{server.server_address[1]}", flush=True)

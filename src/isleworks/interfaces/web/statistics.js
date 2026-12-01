@@ -22,6 +22,7 @@
   function showError(message) { $('error').textContent = message; $('error').classList.remove('hidden'); $('loading').classList.add('hidden'); }
   function hideError() { $('error').classList.add('hidden'); }
   function updateUrl(day) {
+    const usage=$('usage-link');if(usage)usage.href=`/usage.html?run=${encodeURIComponent(state.runId)}`;
     const url = new URL(location.href); if (state.runId) url.searchParams.set('run', state.runId);
     if (day === 'last' || day === null || Number(day) >= Number(state.lastCommitted)) url.searchParams.delete('day'); else url.searchParams.set('day', String(day));
     history.replaceState(null, '', url); $('home-link').href = `/?run=${encodeURIComponent(state.runId || '')}${url.searchParams.has('day') ? `&day=${encodeURIComponent(url.searchParams.get('day'))}` : ''}`;

@@ -161,6 +161,10 @@ class ModelGateway:
         requestor_user = user
         last_detail = last_call_id = None
         for retry in range(2):
+            # Conservative byte-based guard, not an exact provider tokenizer.
+            # Includes correction messages, tool schema and maximum completion.
+            serialized_request = json.dumps({"messages": messages, "schema": contract}, ensure_ascii=False)
+            self.request_token_estimate = len(serialized_request.encode("utf-8")) + self.output_tokens + 512
             if purpose == "decision" and contract is not None and self.decision_gate is not None:
                 self.decision_gate()
             with self._lock:

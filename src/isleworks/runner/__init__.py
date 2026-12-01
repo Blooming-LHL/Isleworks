@@ -22,10 +22,11 @@ from isleworks.storage import ArchiveError, Store
 
 
 class Runner:
-    def __init__(self, store: Store, gateway: Any = None, review_factory: Any = None) -> None:
+    def __init__(self, store: Store, gateway: Any = None, review_factory: Any = None, *, config_path=None) -> None:
         self.store = store
         self.gateway = gateway
         self.review_factory = review_factory
+        self.config_path = config_path
 
     def create(self, config: ScenarioConfig | None = None, *, seed: int = 42,
                mode: str = "rules", review_enabled: bool = True) -> str:
@@ -41,6 +42,9 @@ class Runner:
                     "decision_source": "rule baseline" if mode == "rules" else (
                         "injected test transport" if getattr(self.gateway, "requestor", None) is not None
                         else "HTTP model")}
+        if config.rules_version == "0.3.0":
+            from isleworks.runtime_config import load_runtime_config
+            metadata["resident_runtime"] = load_runtime_config(self.config_path)
         if mode == "llm":
             protocol = protocol_for_rules(config.rules_version)
             metadata.update(decision_contract=protocol["contract_version"],
@@ -52,6 +56,8 @@ class Runner:
                 metadata["decision_rules_hash"] = config.config_hash
             if config.rules_version == "0.3.0":
                 from isleworks.agents.intraday import SCHEMAS
+                if metadata["resident_runtime"]["decision_mode"]=="daily_base":
+                    from isleworks.agents.daily_decisions import SCHEMAS
                 metadata["intraday_schema_hashes"] = {name: digest(schema) for name, schema in SCHEMAS.items()}
         return self.store.create_run(config, init_world(config), seed, mode, metadata)
 
@@ -68,7 +74,12 @@ class Runner:
         if run["metadata"].get("decision_contract") != protocol["contract_version"]:
             raise ArchiveError("Legacy LLM protocol: create a new run; archive and replay remain available")
         if config.rules_version == "0.3.0":
+            from isleworks.runtime_config import archived_runtime
+            try: archived_runtime(run["metadata"])
+            except ValueError as exc: raise ArchiveError(str(exc)) from exc
             from isleworks.agents.intraday import SCHEMAS
+            if run["metadata"]["resident_runtime"]["decision_mode"]=="daily_base":
+                from isleworks.agents.daily_decisions import SCHEMAS
             expected = {name: digest(schema) for name, schema in SCHEMAS.items()}
             if run["metadata"].get("intraday_schema_hashes") != expected:
                 raise ArchiveError("Resume requires the original intraday phase contracts")
@@ -258,6 +269,7 @@ class Runner:
         archive = self.store.archive(run_id)
         config = ScenarioConfig.from_dict(archive["run"]["config"])
         result = build_metrics(config, archive["days"][0]["state"], archive["days"][-1]["state"], archive["events"])
+        result["model_usage"] = self.store.model_usage(run_id)
         result["run_id"] = run_id
         result["config_hash"] = config.config_hash
         result["run_status"] = archive["run"]["status"]

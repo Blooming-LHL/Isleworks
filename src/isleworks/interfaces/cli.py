@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import urllib.parse
 from dataclasses import replace
 from pathlib import Path
@@ -55,6 +56,7 @@ def gateway(args, limit=1800):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="isleworks", description="A small, auditable island economy")
     parser.add_argument("--db", default="runs/isleworks.sqlite3", help="Local SQLite archive")
+    parser.add_argument("--config", default=None, help="Resident settings TOML (default: project root config.toml)")
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="Start a new economic experiment")
     run.add_argument("--scenario", default=None, help="baseline, no-nets, fishing-shock, no-credit or a versioned JSON file")
@@ -85,21 +87,32 @@ def main(argv=None):
     diagnose.add_argument("run_id")
     diagnose.add_argument("--include-response", action="store_true",
                           help="Include bounded, redacted failed-response excerpts")
+    usage = sub.add_parser("tokens", help="Rank resident decisions by provider-reported token usage (offline)")
+    usage.add_argument("run_id")
+    usage.add_argument("--resident", default=None)
+    usage.add_argument("--day", type=int, default=None)
+    usage.add_argument("--phase", default=None)
+    usage.add_argument("--page", type=int, default=1)
+    usage.add_argument("--limit", type=int, default=25)
     sub.add_parser("list")
     serve = sub.add_parser("serve", help="Local observer; rule residents plus automatic model review")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--no-llm-review", action="store_true", help="Disable model review for newly launched runs")
+    # Accept the same option before the command or after run/serve.
+    for command in (run, serve):
+        command.add_argument("--config", default=argparse.SUPPRESS,
+                             help="Resident settings TOML; frozen for each new run")
     args = parser.parse_args(argv)
     try:
         store = Store(args.db)
         if args.command == "serve":
             from isleworks.interfaces.server import serve as start_server
-            start_server(store, args.port, automatic_review=not args.no_llm_review)
+            start_server(store, args.port, automatic_review=not args.no_llm_review, config_path=args.config)
             return
         review_factory = None if getattr(args, "no_llm_review", False) else lambda: configured_review_gateway(
             endpoint=getattr(args, "endpoint", None) or getattr(args, "base_url", None),
             model=getattr(args, "model", None))
-        runner = Runner(store, review_factory=review_factory)
+        runner = Runner(store, review_factory=review_factory, config_path=args.config)
         if args.command == "run":
             if args.mode == "llm":
                 runner.gateway = gateway(args)
@@ -112,9 +125,13 @@ def main(argv=None):
                 config = replace(config, days=args.days)
             run_id = runner.create(config, seed=args.seed, mode=args.mode,
                                    review_enabled=not args.no_llm_review)
+            runtime = store.run(run_id)["metadata"].get("resident_runtime")
+            if runtime:
+                print(f"Resident config: {runtime['source']}; labor validity: {runtime['decision_reuse']['labor_valid_days']} days", file=sys.stderr, flush=True)
             print(f"Run: {run_id}", flush=True)
             result = runner.advance(run_id)
             output = {"run_id": run_id, "status": result["status"], "metrics": runner.metrics(run_id),
+                      "model_usage": store.model_usage(run_id),
                       "facts_report": store.review(run_id),
                       "llm_review": store.latest_model_review(run_id),
                       "review": store.latest_model_review(run_id) or store.review(run_id)}
@@ -122,6 +139,9 @@ def main(argv=None):
             if store.run(args.run_id)["mode"] == "llm":
                 runner.gateway = gateway(args)
             output = runner.advance(args.run_id)
+        elif args.command == "tokens":
+            output = store.decision_token_usage(args.run_id, resident=args.resident, day=args.day,
+                                               phase=args.phase, page=args.page, limit=args.limit)
         elif args.command == "list":
             output = store.list_runs()
         elif args.command == "show":

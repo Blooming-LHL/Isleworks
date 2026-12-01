@@ -36,12 +36,12 @@ class IntradayRulePolicyTests(unittest.TestCase):
         choice = choose_rule("request", ctx)
 
         self.assertEqual(choice, {"action": "request", "principal": 1_200,
-                                  "rate_bps": 500, "purpose": "购买纤维以支持生产"})
+                                  "rate_bps": 500, "purpose": "购买纤维以支持生产", "allow_reuse": False})
         validate("request", choice, ctx)
 
     def test_request_does_not_borrow_without_visible_opportunity(self):
         choice = choose_rule("request", context(fish=0, fiber=0))
-        self.assertEqual(choice, {"action": "none", "principal": 0, "rate_bps": 0, "purpose": ""})
+        self.assertEqual(choice, {"action": "none", "principal": 0, "rate_bps": 0, "purpose": "", "allow_reuse": False})
         validate("request", choice, context(fish=0, fiber=0))
 
     def test_response_accepts_only_a_visible_affordable_request(self):
@@ -50,7 +50,7 @@ class IntradayRulePolicyTests(unittest.TestCase):
         ctx = context(fish=2_500, requests=[request])
         choice = choose_rule("response", ctx)
 
-        self.assertEqual(choice, {"request_id": "req-1"})
+        self.assertEqual(choice, {"request_id": "req-1", "allow_reuse": False})
         validate("response", choice, ctx)
 
     def test_purchase_uses_only_visible_affordable_offer(self):
@@ -59,14 +59,14 @@ class IntradayRulePolicyTests(unittest.TestCase):
         ctx = context(fish=1_800, fiber=0, offers=[offer])
         choice = choose_rule("purchase", ctx)
 
-        self.assertEqual(choice, {"buys": [{"offer_id": "offer-1", "quantity": 1, "max_price": 500}]})
+        self.assertEqual(choice, {"buys": [{"offer_id": "offer-1", "quantity": 1, "max_price": 500}], "allow_reuse": False})
         validate("purchase", choice, ctx)
 
     def test_purchase_preserves_food_reserve(self):
         offer = {"id": "offer-1", "seller": "r2", "good": "fiber", "quantity": 1,
                  "remaining": 1, "price": 500, "net_ids": [], "status": "open"}
         choice = choose_rule("purchase", context(fish=1_200, fiber=0, offers=[offer]))
-        self.assertEqual(choice, {"buys": []})
+        self.assertEqual(choice, {"buys": [], "allow_reuse": False})
 
 
 if __name__ == "__main__":

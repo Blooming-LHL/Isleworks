@@ -133,7 +133,7 @@ def _purchase(context: dict[str, Any]) -> dict[str, Any]:
     return {"buys": [{"offer_id": str(offer["id"]), "quantity": 1, "max_price": price}]}
 
 
-def choose_rule(phase: str, context: dict[str, Any]) -> dict[str, Any]:
+def _choose_rule(phase: str, context: dict[str, Any]) -> dict[str, Any]:
     """Return one legal, deterministic decision for an intraday phase.
 
     The function is intentionally total: unknown phases and uninteresting
@@ -148,6 +148,10 @@ def choose_rule(phase: str, context: dict[str, Any]) -> dict[str, Any]:
     if phase == "purchase":
         return _purchase(context)
     return copy.deepcopy(NOOP.get(phase, {}))
+
+
+def choose_rule(phase: str, context: dict[str, Any]) -> dict[str, Any]:
+    return {**_choose_rule(phase, context), "allow_reuse": False}
 
 
 __all__ = ["choose_rule"]

@@ -13,6 +13,11 @@ from isleworks.storage import Store
 
 class WebModelModeTest(unittest.TestCase):
     def setUp(self):
+        from unittest.mock import patch
+        mode_patch=patch('isleworks.runtime_config.DEFAULT_MODE','staged')
+        path_patch=patch('isleworks.runtime_config.DEFAULT_PATH',Path('/nonexistent/isleworks-staged-test.toml'))
+        mode_patch.start();path_patch.start()
+        self.addCleanup(mode_patch.stop);self.addCleanup(path_patch.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.tmp.name) / "runs.sqlite3")
         self.factories = []
@@ -43,9 +48,9 @@ class WebModelModeTest(unittest.TestCase):
                     "purchase": {"buys": []},
                     "labor": {"labor": ["rest"] * 4, "goal": "rest",
                                "rationale": "offline model fixture",
-                               "expected_food_after_consumption": 0},
+                               "allow_reuse": False},
                 }
-                decision = decisions[phase]
+                decision = {**decisions[phase], "allow_reuse": False}
                 call_id = (f"fixture-{observation['resident_id']}-"
                            f"{observation['day']}-{phase}")
                 return {"choices": [{"finish_reason": "tool_calls",

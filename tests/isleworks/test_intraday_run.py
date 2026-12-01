@@ -10,6 +10,13 @@ from isleworks.storage.intraday import IntradayStore
 
 
 class IntradayRunTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        mode_patch=patch('isleworks.runtime_config.DEFAULT_MODE','staged')
+        path_patch=patch('isleworks.runtime_config.DEFAULT_PATH',Path('/nonexistent/isleworks-staged-test.toml'))
+        mode_patch.start();path_patch.start()
+        self.addCleanup(mode_patch.stop);self.addCleanup(path_patch.stop)
+
     def test_interrupt_at_stage_boundary_is_resumable(self):
         from unittest.mock import patch
         from isleworks.storage.intraday import PHASES
@@ -54,7 +61,7 @@ class IntradayRunTests(unittest.TestCase):
         state.nets["n"]=Net("n","r3",50)
         engine=IntradayEngine(state,config)
         context=_phase_context(engine,"r3","labor",[])
-        value={"labor":["fish","fish","fish","rest"],"goal":"fish","rationale":"test","expected_food_after_consumption":0}
+        value={"labor":["fish","fish","fish","rest"],"goal":"fish","rationale":"test","allow_reuse":False}
         self.assertEqual(_forecast(engine,"r3",value)["shortage"],280)
         validate("labor",value,context)  # known shortage remains a valid choice
         value["labor"]=["craft","fish","fish","rest"]
@@ -65,8 +72,8 @@ class IntradayRunTests(unittest.TestCase):
         def requestor(system,user,**kwargs):
             c=json.loads(user);phase=c["phase"];rid=c["resident_id"];day=c["day"]
             history.append((day,phase,rid,c))
-            value={"announcement":{"sells":[],"buys":[]},"request":{"action":"none","principal":0,"rate_bps":0,"purpose":""},"response":{"request_id":""},"purchase":{"buys":[]},"labor":{"labor":["rest"]*4,"goal":"rest","rationale":"test","expected_food_after_consumption":0}}[phase]
-            if day==1 and phase=="labor" and rid=="r1":value.update(labor=["fish"]*4,expected_food_after_consumption=2400)
+            value={"announcement":{"sells":[],"buys":[]},"request":{"action":"none","principal":0,"rate_bps":0,"purpose":""},"response":{"request_id":""},"purchase":{"buys":[]},"labor":{"labor":["rest"]*4,"goal":"rest","rationale":"test","allow_reuse":False}}[phase]
+            if day==1 and phase=="labor" and rid=="r1":value.update(labor=["fish"]*4)
             if day==1 and phase=="labor" and rid=="r3":value.update(labor=["gather"]*4)
             if day==2 and phase=="announcement" and rid=="r3":value["sells"]=[{"good":"fiber","quantity":2,"price":600,"net_ids":[]}]
             if day==2 and phase=="request" and rid=="r2":
@@ -78,7 +85,8 @@ class IntradayRunTests(unittest.TestCase):
                 value["buys"]=[{"offer_id":c["offers"][0]["id"],"quantity":2,"max_price":600}]
             if day==2 and phase=="labor" and rid=="r2":
                 assert c["self"]["fish"]==0 and c["self"]["fiber"]==2
-                value.update(labor=["fish"]*4,expected_food_after_consumption=1400)
+                value.update(labor=["fish"]*4)
+            value["allow_reuse"]=False
             return {"choices":[{"finish_reason":"tool_calls","message":{"content":None,"tool_calls":[{"id":"fixture","type":"function","function":{"name":"submit_decision","arguments":json.dumps(value)}}]}}]}
         with tempfile.TemporaryDirectory() as tmp:
             store=Store(Path(tmp)/"run.sqlite3")

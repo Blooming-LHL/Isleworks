@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Isleworks · 决策 Token</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/statistics.css"></head>
+<body>
+<header class="topbar"><div class="brand"><span class="mark">◒</span>Isleworks</div><div class="tagline">每一次决策，都有迹可循</div><nav class="stats-nav" aria-label="页面导航"><a id="home-link" href="/">岛屿观察</a><a id="statistics-link" href="/statistics.html">数据统计</a><a class="active" href="/usage.html">决策 Token</a></nav></header>
+<main class="shell statistics-shell">
+<section class="stats-intro"><p class="eyebrow">DECISION COST</p><h1>看清一次决策的<em>消耗。</em></h1><p class="lede">按居民、日期和阶段查看，默认从最贵的决策开始。展开后查看首次请求、纠错和风险复议。</p></section>
+<section class="panel stats-toolbar" aria-label="用量筛选">
+<label for="run-select">实验</label><select id="run-select"></select>
+<label for="resident-select">居民</label><select id="resident-select"><option value="">全部</option></select>
+<label for="day-select">日期</label><select id="day-select"><option value="">全部</option></select>
+<label for="phase-select">阶段</label><select id="phase-select"><option value="">全部</option></select>
+<button id="refresh" class="button" type="button">刷新</button>
+</section>
+<div id="error" class="alert hidden" role="alert"></div><p id="loading" class="loading">正在读取调用归档…</p>
+<section id="summary" class="stat-cards" aria-label="筛选用量汇总"></section>
+<p id="scope" class="snapshot-note"></p>
+<section class="panel table-panel"><div class="heading"><div><div class="kicker">HIGHEST COST FIRST</div><h2>逐次决策用量</h2></div><span id="record-count" class="muted"></span></div>
+<p class="muted">一项决策 = 同一居民、同一天、同一阶段。缓存命中属于输入的一部分，不重复相加；字符大小仅用于定位上下文膨胀，不是精确 token 分摊。</p>
+<div id="decisions" class="table-scroll"></div>
+<div class="stats-toolbar"><button id="previous" class="button" type="button">上一页</button><span id="page-label"></span><button id="next" class="button" type="button">下一页</button></div>
+</section>
+</main><footer>Isleworks · 仅读取已有归档，刷新不调用模型</footer><script src="/usage.js" defer></script>
+</body></html>
